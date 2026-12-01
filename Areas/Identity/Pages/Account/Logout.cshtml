@@ -1,0 +1,11 @@
+@page
+@model LogoutModel
+@{
+    ViewData["Title"] = "Log out";
+}
+
+<h1>@ViewData["Title"]</h1>
+<form method="post" asp-page="./Logout" asp-route-returnUrl="@Model.ReturnUrl">
+    <p>Are you sure you want to log out?</p>
+    <button type="submit" class="btn btn-primary">Log out</button>
+</form>

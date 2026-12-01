@@ -1,4 +1,4 @@
-# Event Manager Web API (Lab 5)
+# Event Manager (Lab 6: Identity + role-based access)
 
 RESTful Web API built with ASP.NET Core (.NET 8), Entity Framework Core and SQL Server LocalDB.
 
@@ -26,3 +26,10 @@ RESTful Web API built with ASP.NET Core (.NET 8), Entity Framework Core and SQL 
 - `Data/` – `AppDbContext` (Fluent API, cascade delete), `DbInitializer` (seed data)
 - `DTOs/` – request/response DTOs with validation attributes
 - `Controllers/EventsController.cs` – all endpoints
+
+## Lab 6: MVC + Identity
+
+- MVC UI: `Controllers/EventsController.cs` + `Views/Events/*`. The REST API is now `EventsApiController` (still `/api/events`).
+- Roles: `Organizer` (create/edit/delete events, add/remove attendees) and `Attendee` (view only).
+- Seed users: `organizer@test.com` / `Organizer123!`, `attendee@test.com` / `Attendee123!`. New registrations get the Attendee role.
+- Database is created with EF migrations (`Add-Migration` / `Update-Database`); the app also calls `MigrateAsync()` on startup.

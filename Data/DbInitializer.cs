@@ -1,25 +1,38 @@
 using EventManagerApi.Models;
-using Microsoft.Data.SqlClient;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 
 namespace EventManagerApi.Data
 {
     public static class DbInitializer
     {
-        public static void Initialize(AppDbContext db)
+        public const string OrganizerRole = "Organizer";
+        public const string AttendeeRole = "Attendee";
+
+        // Safe to run on every startup (idempotent).
+        public static async Task Seed(IServiceProvider services)
         {
-            // Ensure the database exists
-            var creator = db.GetService<IRelationalDatabaseCreator>();
-            if (!creator.Exists()) creator.Create();
+            var db = services.GetRequiredService<AppDbContext>();
+            await db.Database.MigrateAsync();
 
-            // Create our tables if they're missing (works even if the database isn't empty)
-            bool tablesExist;
-            try { _ = db.Events.Any(); tablesExist = true; }
-            catch (SqlException ex) when (ex.Number == 208) { tablesExist = false; } // invalid object name
-            if (!tablesExist) creator.CreateTables();
+            await SeedEvents(db);
 
-            if (db.Events.Any()) return; // already seeded
+            var roleManager = services.GetRequiredService<RoleManager<IdentityRole>>();
+            var userManager = services.GetRequiredService<UserManager<IdentityUser>>();
+
+            foreach (var role in new[] { OrganizerRole, AttendeeRole })
+            {
+                if (!await roleManager.RoleExistsAsync(role))
+                    await roleManager.CreateAsync(new IdentityRole(role));
+            }
+
+            await CreateUser(userManager, "organizer@test.com", "Organizer123!", OrganizerRole);
+            await CreateUser(userManager, "attendee@test.com", "Attendee123!", AttendeeRole);
+        }
+
+        private static async Task SeedEvents(AppDbContext db)
+        {
+            if (await db.Events.AnyAsync()) return; // already seeded
 
             var events = new List<Event>
             {
@@ -56,7 +69,24 @@ namespace EventManagerApi.Data
             };
 
             db.Events.AddRange(events);
-            db.SaveChanges();
+            await db.SaveChangesAsync();
+        }
+
+        private static async Task CreateUser(UserManager<IdentityUser> userManager,
+            string email, string password, string role)
+        {
+            var user = await userManager.FindByEmailAsync(email);
+            if (user == null)
+            {
+                user = new IdentityUser { UserName = email, Email = email, EmailConfirmed = true };
+                var result = await userManager.CreateAsync(user, password);
+                if (!result.Succeeded)
+                    throw new InvalidOperationException(
+                        "Could not seed user " + email + ": " + string.Join("; ", result.Errors.Select(e => e.Description)));
+            }
+
+            if (!await userManager.IsInRoleAsync(user, role))
+                await userManager.AddToRoleAsync(user, role);
         }
     }
 }

@@ -1,15 +1,15 @@
 using EventManagerApi.Data;
-using EventManagerApi.DTOs;
 using EventManagerApi.Models;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 
 namespace EventManagerApi.Controllers;
 
-[ApiController]
-[Route("api/events")]
-[Produces("application/json")]
-public class EventsController : ControllerBase
+// MVC controller (views). The REST API lives in EventsApiController at /api/events.
+[ApiExplorerSettings(IgnoreApi = true)]
+[Authorize]
+public class EventsController : Controller
 {
     private readonly AppDbContext _context;
 
@@ -18,163 +18,156 @@ public class EventsController : ControllerBase
         _context = context;
     }
 
-    // GET /api/events
-    [HttpGet]
-    [ProducesResponseType(typeof(IEnumerable<EventDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IEnumerable<EventDto>>> GetEvents()
+    // Public: anyone can browse the event list
+    [AllowAnonymous]
+    public async Task<IActionResult> Index()
     {
         var events = await _context.Events
             .AsNoTracking()
             .Include(e => e.Attendees)
             .OrderBy(e => e.Date)
             .ToListAsync();
-
-        return Ok(events.Select(ToDto));
+        return View(events);
     }
 
-    // GET /api/events/{id}
-    [HttpGet("{id:int}")]
-    [ProducesResponseType(typeof(EventDto), StatusCodes.Status200OK)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<EventDto>> GetEvent(int id)
+    // Public: guests see event details; the attendee list is hidden in the view unless signed in
+    [AllowAnonymous]
+    public async Task<IActionResult> Details(int? id)
     {
+        if (id == null) return NotFound();
+
         var ev = await _context.Events
             .AsNoTracking()
             .Include(e => e.Attendees)
             .FirstOrDefaultAsync(e => e.Id == id);
+        if (ev == null) return NotFound();
 
-        if (ev == null)
-        {
-            return NotFound();
-        }
-
-        return Ok(ToDto(ev));
+        return View(ev);
     }
 
-    // POST /api/events
+    // ---------- Organizer only: Create / Edit / Delete ----------
+
+    [Authorize(Roles = "Organizer")]
+    public IActionResult Create()
+    {
+        return View(new Event { Date = DateTime.Today.AddDays(7).AddHours(18) });
+    }
+
     [HttpPost]
-    [ProducesResponseType(typeof(EventDto), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    public async Task<ActionResult<EventDto>> CreateEvent(CreateEventDto dto)
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> Create([Bind("Title,Description,Date,Location")] Event model)
     {
-        var ev = new Event
-        {
-            Title = dto.Title,
-            Description = dto.Description,
-            Date = dto.Date,
-            Location = dto.Location
-        };
+        if (!ModelState.IsValid) return View(model);
 
-        _context.Events.Add(ev);
+        _context.Events.Add(model);
         await _context.SaveChangesAsync();
-
-        return CreatedAtAction(nameof(GetEvent), new { id = ev.Id }, ToDto(ev));
+        return RedirectToAction(nameof(Index));
     }
 
-    // PUT /api/events/{id}
-    [HttpPut("{id:int}")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> UpdateEvent(int id, UpdateEventDto dto)
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> Edit(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var ev = await _context.Events.FindAsync(id);
+        if (ev == null) return NotFound();
+
+        return View(ev);
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> Edit(int id, [Bind("Id,Title,Description,Date,Location")] Event model)
+    {
+        if (id != model.Id) return NotFound();
+        if (!ModelState.IsValid) return View(model);
+
+        var ev = await _context.Events.FindAsync(id);
+        if (ev == null) return NotFound();
+
+        ev.Title = model.Title;
+        ev.Description = model.Description;
+        ev.Date = model.Date;
+        ev.Location = model.Location;
+
+        await _context.SaveChangesAsync();
+        return RedirectToAction(nameof(Details), new { id });
+    }
+
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> Delete(int? id)
+    {
+        if (id == null) return NotFound();
+
+        var ev = await _context.Events.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id);
+        if (ev == null) return NotFound();
+
+        return View(ev);
+    }
+
+    [HttpPost, ActionName("Delete")]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> DeleteConfirmed(int id)
     {
         var ev = await _context.Events.FindAsync(id);
-        if (ev == null)
+        if (ev != null)
         {
-            return NotFound();
+            _context.Events.Remove(ev); // cascades to attendees
+            await _context.SaveChangesAsync();
         }
-
-        ev.Title = dto.Title;
-        ev.Description = dto.Description;
-        ev.Date = dto.Date;
-        ev.Location = dto.Location;
-
-        await _context.SaveChangesAsync();
-        return NoContent();
+        return RedirectToAction(nameof(Index));
     }
 
-    // DELETE /api/events/{id}  (cascades to attendees)
-    [HttpDelete("{id:int}")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> DeleteEvent(int id)
-    {
-        var ev = await _context.Events.FindAsync(id);
-        if (ev == null)
-        {
-            return NotFound();
-        }
+    // ---------- Organizer only: manage attendees ----------
 
-        _context.Events.Remove(ev);
-        await _context.SaveChangesAsync();
-        return NoContent();
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> AddAttendee(int? eventId)
+    {
+        if (eventId == null) return NotFound();
+
+        var ev = await _context.Events.AsNoTracking().FirstOrDefaultAsync(e => e.Id == eventId);
+        if (ev == null) return NotFound();
+
+        ViewBag.EventTitle = ev.Title;
+        return View(new Attendee { EventId = ev.Id });
     }
 
-    // POST /api/events/{eventId}/attendees  (Register)
-    [HttpPost("{eventId:int}/attendees")]
-    [ProducesResponseType(typeof(AttendeeDto), StatusCodes.Status201Created)]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<ActionResult<AttendeeDto>> RegisterAttendee(int eventId, RegisterAttendeeDto dto)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> AddAttendee(int eventId, [Bind("Name,Email")] Attendee model)
     {
-        var eventExists = await _context.Events.AnyAsync(e => e.Id == eventId);
-        if (!eventExists)
+        var ev = await _context.Events.AsNoTracking().FirstOrDefaultAsync(e => e.Id == eventId);
+        if (ev == null) return NotFound();
+
+        if (!ModelState.IsValid)
         {
-            return NotFound();
+            ViewBag.EventTitle = ev.Title;
+            model.EventId = eventId;
+            return View(model);
         }
 
-        var attendee = new Attendee
-        {
-            Name = dto.Name,
-            Email = dto.Email,
-            EventId = eventId
-        };
-
-        _context.Attendees.Add(attendee);
+        model.EventId = eventId;
+        _context.Attendees.Add(model);
         await _context.SaveChangesAsync();
-
-        // Location header points at the parent event, which includes the new attendee.
-        return CreatedAtAction(nameof(GetEvent), new { id = eventId }, ToDto(attendee));
+        return RedirectToAction(nameof(Details), new { id = eventId });
     }
 
-    // DELETE /api/events/{eventId}/attendees/{attendeeId}  (Unregister)
-    [HttpDelete("{eventId:int}/attendees/{attendeeId}")]
-    [ProducesResponseType(StatusCodes.Status204NoContent)]
-    [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public async Task<IActionResult> UnregisterAttendee(int eventId, string attendeeId)
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    [Authorize(Roles = "Organizer")]
+    public async Task<IActionResult> RemoveAttendee(int eventId, string attendeeId)
     {
-        var eventExists = await _context.Events.AnyAsync(e => e.Id == eventId);
-        if (!eventExists)
-        {
-            return NotFound();
-        }
-
         var attendee = await _context.Attendees
             .FirstOrDefaultAsync(a => a.Id == attendeeId && a.EventId == eventId);
-        if (attendee == null)
+        if (attendee != null)
         {
-            return NotFound();
+            _context.Attendees.Remove(attendee);
+            await _context.SaveChangesAsync();
         }
-
-        _context.Attendees.Remove(attendee);
-        await _context.SaveChangesAsync();
-        return NoContent();
+        return RedirectToAction(nameof(Details), new { id = eventId });
     }
-
-    private static EventDto ToDto(Event ev) => new()
-    {
-        Id = ev.Id,
-        Title = ev.Title,
-        Description = ev.Description,
-        Date = ev.Date,
-        Location = ev.Location,
-        Attendees = ev.Attendees.Select(ToDto).ToList()
-    };
-
-    private static AttendeeDto ToDto(Attendee a) => new()
-    {
-        Id = a.Id,
-        Name = a.Name,
-        Email = a.Email
-    };
 }

@@ -1,0 +1,24 @@
+@model Attendee
+@{
+    ViewData["Title"] = "Add Attendee";
+}
+
+<h1>Add Attendee</h1>
+<h5 class="text-muted">@ViewBag.EventTitle</h5>
+
+<form asp-action="AddAttendee" method="post">
+    <input type="hidden" name="eventId" value="@Model.EventId" />
+    <div asp-validation-summary="ModelOnly" class="text-danger"></div>
+    <div class="mb-3">
+        <label asp-for="Name" class="form-label"></label>
+        <input asp-for="Name" class="form-control" />
+        <span asp-validation-for="Name" class="text-danger"></span>
+    </div>
+    <div class="mb-3">
+        <label asp-for="Email" class="form-label"></label>
+        <input asp-for="Email" class="form-control" />
+        <span asp-validation-for="Email" class="text-danger"></span>
+    </div>
+    <button type="submit" class="btn btn-success">Add</button>
+    <a asp-action="Details" asp-route-id="@Model.EventId" class="btn btn-outline-secondary">Cancel</a>
+</form>
